@@ -1,0 +1,812 @@
+const CACHE_NAME = "permits-pwa-v1";
+const CORE_ASSETS = [
+  "./",
+  "./index.html",
+  "./app.js",
+  "./manifest.webmanifest",
+  "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js",
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js"
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener("fetch", (event) => {
+  if (event.request.method !== "GET") return;
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      if (cached) return cached;
+      return fetch(event.request)
+        .then((res) => {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+          return res;
+        })
+        .catch(() => caches.match("./index.html"));
+    })
+  );
+});
+if (window.pdfjsLib) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+}
+
+const DB_NAME = "PermitsMobileDB";
+const DB_VERSION = 1;
+
+let dbInstance = null;
+let cachedPages = [];
+let selectedMatch = null;
+let currentScale = 1.15;
+let currentPagePdfBytes = null;
+
+const el = {
+  bundleInput: document.getElementById("bundleInput"),
+  importBtn: document.getElementById("importBtn"),
+  clearBtn: document.getElementById("clearBtn"),
+  bundleStats: document.getElementById("bundleStats"),
+  searchInput: document.getElementById("searchInput"),
+  searchBtn: document.getElementById("searchBtn"),
+  resultsCount: document.getElementById("resultsCount"),
+  resultsList: document.getElementById("resultsList"),
+  previewTitle: document.getElementById("previewTitle"),
+  previewPlaceholder: document.getElementById("previewPlaceholder"),
+  previewControls: document.getElementById("previewControls"),
+  zoomOutBtn: document.getElementById("zoomOutBtn"),
+  zoomInBtn: document.getElementById("zoomInBtn"),
+  zoomLabel: document.getElementById("zoomLabel"),
+  pageCanvas: document.getElementById("pageCanvas"),
+  printBtn: document.getElementById("printBtn"),
+  shareBtn: document.getElementById("shareBtn"),
+  statusBar: document.getElementById("statusBar"),
+  brandLogo: document.getElementById("brandLogo"),
+};
+
+function setStatus(msg) {
+  el.statusBar.textContent = msg;
+}
+
+function norm(s) {
+  let out = (s || "").toLowerCase();
+  out = out.replace(/[\u064b-\u065f\u0670\u0640]/g, "");
+  out = out.replace(/[أإآ]/g, "ا");
+  out = out.replace(/[ىئ]/g, "ي");
+  out = out.replace(/ؤ/g, "و");
+  out = out.replace(/ة/g, "ه");
+  out = out.replace(/[^\p{L}\p{N}\s]/gu, " ");
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function similarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const longer = a.length >= b.length ? a : b;
+  const shorter = a.length >= b.length ? b : a;
+  if (longer.length === 0) return 1;
+
+  const costs = new Array(shorter.length + 1);
+  for (let i = 0; i <= longer.length; i++) {
+    let lastValue = i;
+    for (let j = 0; j <= shorter.length; j++) {
+      if (i === 0) {
+        costs[j] = j;
+      } else if (j > 0) {
+        let newValue = costs[j - 1];
+        if (longer.charAt(i - 1) !== shorter.charAt(j - 1)) {
+          newValue = Math.min(Math.min(newValue, lastValue), costs[j]) + 1;
+        }
+        costs[j - 1] = lastValue;
+        lastValue = newValue;
+      }
+    }
+    if (i > 0) costs[shorter.length] = lastValue;
+  }
+  const editDist = costs[shorter.length];
+  return (longer.length - editDist) / longer.length;
+}
+
+function fuzzyPageScore(query, text) {
+  const q = norm(query);
+  const t = norm(text);
+  if (!q || !t) return 0.0;
+  if (t.includes(q)) return 1.0;
+
+  const qwords = q.split(" ").filter(Boolean);
+  const words = t.split(" ").filter(Boolean);
+  if (!qwords.length || !words.length) return 0.0;
+
+  let best = 0.0;
+  const span = Math.max(1, qwords.length);
+  for (let i = 0; i < words.length; i++) {
+    const minN = Math.max(1, span - 1);
+    const maxN = Math.min(words.length - i, span + 2);
+    for (let n = minN; n <= maxN; n++) {
+      const candidate = words.slice(i, i + n).join(" ");
+      const score = similarity(q, candidate);
+      if (score > best) best = score;
+    }
+  }
+
+  if (qwords.length > 1) {
+    let sum = 0;
+    for (const qw of qwords) {
+      let maxW = 0;
+      for (const w of words) {
+        const s = similarity(qw, w);
+        if (s > maxW) maxW = s;
+      }
+      sum += maxW;
+    }
+    best = Math.max(best, sum / qwords.length);
+  }
+  return best;
+}
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("meta")) {
+        db.createObjectStore("meta", { keyPath: "key" });
+      }
+      if (!db.objectStoreNames.contains("pdfs")) {
+        db.createObjectStore("pdfs", { keyPath: "bundle_file" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function putItem(storeName, value) {
+  return new Promise((resolve, reject) => {
+    const tx = dbInstance.transaction(storeName, "readwrite");
+    tx.objectStore(storeName).put(value);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function getItem(storeName, key) {
+  return new Promise((resolve, reject) => {
+    const tx = dbInstance.transaction(storeName, "readonly");
+    const req = tx.objectStore(storeName).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function clearStore(storeName) {
+  return new Promise((resolve, reject) => {
+    const tx = dbInstance.transaction(storeName, "readwrite");
+    tx.objectStore(storeName).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function applyLogoFromDataUrl(dataUrl) {
+  if (!dataUrl) {
+    el.brandLogo.style.display = "none";
+    return;
+  }
+  el.brandLogo.src = dataUrl;
+  el.brandLogo.style.display = "block";
+}
+
+async function loadLocalState() {
+  dbInstance = await openDB();
+  const manifestItem = await getItem("meta", "manifest");
+  const logoItem = await getItem("meta", "logo");
+  if (logoItem && logoItem.dataUrl) {
+    applyLogoFromDataUrl(logoItem.dataUrl);
+  }
+  if (manifestItem && manifestItem.value) {
+    cachedPages = manifestItem.value.pages || [];
+    el.bundleStats.textContent =
+      `الحزمة المحفوظة محليًا: ${manifestItem.value.total_pdfs} ملف PDF — ` +
+      `${cachedPages.length} صفحة مفهرسة (تاريخ التصدير: ${manifestItem.value.created_at || "غير محدد"})`;
+    setStatus("الفهرس جاهز للعمل حتى دون إنترنت.");
+  } else {
+    el.bundleStats.textContent = "لم يتم استيراد حزمة بعد.";
+    setStatus("جاهز. استورد ملف الحزمة (.zip) للبدء.");
+  }
+}
+
+async function handleImportZip(file) {
+  if (!file) return;
+  setStatus("جارٍ فك ضغط الحزمة وحفظ الملفات محليًا...");
+  el.importBtn.disabled = true;
+
+  try {
+    const zip = await JSZip.loadAsync(file);
+    const manifestFile = zip.file("manifest.json");
+    if (!manifestFile) {
+      throw new Error("الحزمة لا تحتوي على ملف manifest.json.");
+    }
+
+    const manifestText = await manifestFile.async("string");
+    const manifest = JSON.parse(manifestText);
+
+    await clearStore("pdfs");
+    await clearStore("meta");
+
+    const pdfs = manifest.pdfs || [];
+    for (let i = 0; i < pdfs.length; i++) {
+      const pdfInfo = pdfs[i];
+      const zEntry = zip.file(pdfInfo.bundle_file);
+      if (!zEntry) {
+        throw new Error(`الملف المفقود داخل الحزمة: ${pdfInfo.bundle_file}`);
+      }
+      const bytes = await zEntry.async("uint8array");
+      await putItem("pdfs", {
+        bundle_file: pdfInfo.bundle_file,
+        original_name: pdfInfo.original_name,
+        bytes,
+      });
+      setStatus(`جارٍ حفظ ملفات PDF (${i + 1} من ${pdfs.length})...`);
+    }
+
+    let logoDataUrl = null;
+    const logoEntry = zip.file("logo.png");
+    if (logoEntry) {
+      const base64 = await logoEntry.async("base64");
+      logoDataUrl = `data:image/png;base64,${base64}`;
+      await putItem("meta", { key: "logo", dataUrl: logoDataUrl });
+      applyLogoFromDataUrl(logoDataUrl);
+    }
+
+    await putItem("meta", { key: "manifest", value: manifest });
+    cachedPages = manifest.pages || [];
+
+    el.bundleStats.textContent =
+      `الحزمة المحفوظة محليًا: ${manifest.total_pdfs} ملف PDF — ` +
+      `${cachedPages.length} صفحة مفهرسة (تاريخ التصدير: ${manifest.created_at || "غير محدد"})`;
+    el.resultsList.innerHTML = "";
+    el.resultsCount.textContent = "تم الاستيراد بنجاح. اكتب اسمًا تجاريًا للبحث.";
+    setStatus(`تم استيراد ${cachedPages.length} صفحة بنجاح والعمل دون إنترنت متاح.`);
+  } catch (err) {
+    console.error(err);
+    setStatus(`تعذر استيراد الحزمة: ${err.message || err}`);
+  } finally {
+    el.importBtn.disabled = false;
+    el.bundleInput.value = "";
+  }
+}
+
+function runSearch() {
+  if (!cachedPages.length) {
+    setStatus("استورد حزمة (.zip) أولاً قبل البحث.");
+    return;
+  }
+  const rawQuery = el.searchInput.value || "";
+  const q = norm(rawQuery);
+  if (!q) {
+    setStatus("اكتب الاسم التجاري أولاً.");
+    return;
+  }
+
+  const threshold = q.length >= 6 ? 0.68 : 0.82;
+  const matches = [];
+
+  for (const item of cachedPages) {
+    const score = fuzzyPageScore(q, item.text || "");
+    if (score >= threshold) {
+      const snippet = (item.text || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      matches.push({ item, score, snippet });
+    }
+  }
+
+  matches.sort((a, b) => b.score - a.score || a.item.page - b.item.page);
+  renderResults(matches);
+  el.resultsCount.textContent = `عدد الصفحات المحتملة: ${matches.length}`;
+  setStatus(`تم العثور على ${matches.length} صفحة مطابقة.`);
+}
+
+function renderResults(matches) {
+  el.resultsList.innerHTML = "";
+  selectedMatch = null;
+  currentPagePdfBytes = null;
+  el.printBtn.disabled = true;
+  el.shareBtn.disabled = true;
+
+  if (!matches.length) {
+    el.resultsList.innerHTML = `<div class="muted">لا توجد نتائج مطابقة لهذا الاسم.</div>`;
+    return;
+  }
+
+  for (const m of matches) {
+    const div = document.createElement("div");
+    div.className = "result-item";
+    div.innerHTML = `
+      <div class="result-top">
+        <span>صفحة رقم ${m.item.page + 1} (${m.item.pdf_name})</span>
+        <span>تشابه ${Math.round(m.score * 100)}%</span>
+      </div>
+      <div class="result-snippet">${escapeHtml(m.snippet)}</div>
+    `;
+    div.addEventListener("click", () => {
+      document.querySelectorAll(".result-item").forEach((n) => n.classList.remove("active"));
+      div.classList.add("active");
+      selectMatch(m);
+    });
+    el.resultsList.appendChild(div);
+  }
+}
+
+function escapeHtml(str) {
+  return str
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+async function extractSinglePageBytes(pdfBytes, pageIndex) {
+  const { PDFDocument } = await import("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm");
+  const srcDoc = await PDFDocument.load(pdfBytes);
+  const outDoc = await PDFDocument.create();
+  const [copied] = await outDoc.copyPages(srcDoc, [pageIndex]);
+  outDoc.addPage(copied);
+  return await outDoc.save();
+}
+
+async function selectMatch(match) {
+  selectedMatch = match;
+  currentScale = 1.15;
+  el.previewTitle.textContent = `معاينة الصفحة رقم ${match.item.page + 1}`;
+  setStatus("جارٍ تحميل الصفحة للمعاينة...");
+
+  try {
+    const pdfRec = await getItem("pdfs", match.item.pdf_file);
+    if (!pdfRec || !pdfRec.bytes) {
+      throw new Error("ملف PDF غير موجود في التخزين المحلي.");
+    }
+
+    currentPagePdfBytes = await extractSinglePageBytes(pdfRec.bytes, match.item.page);
+    await renderCanvasFromBytes(currentPagePdfBytes, currentScale);
+
+    el.previewPlaceholder.style.display = "none";
+    el.previewControls.style.display = "flex";
+    el.pageCanvas.style.display = "inline-block";
+    el.printBtn.disabled = false;
+    el.shareBtn.disabled = false;
+    setStatus(`تمت معاينة الصفحة رقم ${match.item.page + 1}.`);
+  } catch (err) {
+    console.error(err);
+    setStatus(`تعذر عرض الصفحة: ${err.message || err}`);
+  }
+}
+
+async function renderCanvasFromBytes(pdfBytes, scale) {
+  const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() });
+  const pdfDoc = await loadingTask.promise;
+  const page = await pdfDoc.getPage(1);
+  const viewport = page.getViewport({ scale });
+
+  const canvas = el.pageCanvas;
+  const ctx = canvas.getContext("2d");
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  el.zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+}
+
+async function printCurrentPage() {
+  if (!currentPagePdfBytes) return;
+  const blob = new Blob([currentPagePdfBytes], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const win = window.open(url, "_blank");
+  if (win) {
+    win.addEventListener("load", () => {
+      try {
+        win.print();
+      } catch (_) {}
+    });
+  } else {
+    setStatus("اسمح بفتح النوافذ المنبثقة للطباعة أو شارك ملف PDF.");
+  }
+}
+
+async function shareCurrentPage() {
+  if (!currentPagePdfBytes || !selectedMatch) return;
+  const fileName = `تصريح_صفحة_${selectedMatch.item.page + 1}.pdf`;
+  const file = new File([currentPagePdfBytes], fileName, { type: "application/pdf" });
+
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({
+        title: `تصريح صفحة ${selectedMatch.item.page + 1}`,
+        files: [file],
+      });
+      setStatus("تمت مشاركة ملف التصريح.");
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setStatus("تم تنزيل ملف الصفحة للمشاركة اليدوية.");
+}
+
+el.importBtn.addEventListener("click", () => el.bundleInput.click());
+el.bundleInput.addEventListener("change", (e) => handleImportZip(e.target.files[0]));
+
+el.clearBtn.addEventListener("click", async () => {
+  await clearStore("pdfs");
+  await clearStore("meta");
+  cachedPages = [];
+  selectedMatch = null;
+  currentPagePdfBytes = null;
+  el.resultsList.innerHTML = "";
+  el.pageCanvas.style.display = "none";
+  el.previewControls.style.display = "none";
+  el.previewPlaceholder.style.display = "block";
+  el.printBtn.disabled = true;
+  el.shareBtn.disabled = true;
+  el.bundleStats.textContent = "تم مسح البيانات المحلية.";
+  setStatus("تم مسح الفهرس وملفات PDF المحلية.");
+});
+
+el.searchBtn.addEventListener("click", runSearch);
+el.searchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") runSearch();
+});
+
+el.zoomInBtn.addEventListener("click", async () => {
+  if (!currentPagePdfBytes) return;
+  currentScale = Math.min(2.5, Number((currentScale + 0.25).toFixed(2)));
+  await renderCanvasFromBytes(currentPagePdfBytes, currentScale);
+});
+
+el.zoomOutBtn.addEventListener("click", async () => {
+  if (!currentPagePdfBytes) return;
+  currentScale = Math.max(0.6, Number((currentScale - 0.25).toFixed(2)));
+  await renderCanvasFromBytes(currentPagePdfBytes, currentScale);
+});
+
+el.printBtn.addEventListener("click", printCurrentPage);
+el.shareBtn.addEventListener("click", shareCurrentPage);
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
+loadLocalState().catch((err) => {
+  console.error(err);
+  setStatus("تعذر تهيئة التخزين المحلي في المتصفح.");
+});
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#347447" />
+  <title>باحث التصاريح الزراعية — نسخة الهاتف</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <style>
+    :root {
+      --bg: #f5f8f5;
+      --white: #ffffff;
+      --green: #5c9b69;
+      --green-dark: #347447;
+      --green-pale: #eaf3eb;
+      --green-hover: #dcebdd;
+      --text: #26372b;
+      --muted: #718174;
+      --border: #dce8dd;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: Tahoma, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    header {
+      background: var(--white);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 1.2rem;
+      color: var(--green-dark);
+      font-weight: bold;
+    }
+
+    .brand-sub {
+      margin: 2px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    #brandLogo {
+      max-height: 54px;
+      max-width: 140px;
+      object-fit: contain;
+      display: none;
+    }
+
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    button {
+      background: var(--green-pale);
+      color: var(--green-dark);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-family: inherit;
+      font-size: 0.95rem;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--green-hover);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--green-dark);
+      color: var(--white);
+      border-color: var(--green-dark);
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--green);
+    }
+
+    input[type="text"] {
+      flex: 1;
+      min-width: 210px;
+      padding: 10px 12px;
+      font-family: inherit;
+      font-size: 1.05rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      background: var(--white);
+    }
+
+    .stats {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+
+    .results-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      max-height: 340px;
+      overflow-y: auto;
+    }
+
+    .result-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #fcfefd;
+      cursor: pointer;
+      text-align: right;
+    }
+
+    .result-item:hover,
+    .result-item.active {
+      background: var(--green-pale);
+      border-color: var(--green);
+    }
+
+    .result-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: bold;
+      color: var(--green-dark);
+      margin-bottom: 4px;
+      font-size: 0.95rem;
+    }
+
+    .result-snippet {
+      font-size: 0.88rem;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .preview-box {
+      margin-top: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fafafa;
+      min-height: 240px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .preview-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .canvas-wrap {
+      width: 100%;
+      overflow: auto;
+      text-align: center;
+      max-height: 520px;
+    }
+
+    canvas {
+      max-width: 100%;
+      height: auto;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+      background: #fff;
+    }
+
+    .status-bar {
+      background: var(--green-pale);
+      color: var(--green-dark);
+      padding: 10px 14px;
+      font-size: 0.9rem;
+      border-top: 1px solid var(--border);
+      position: sticky;
+      bottom: 0;
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 class="brand-title">باحث التصاريح الزراعية</h1>
+      <p class="brand-sub">نسخة الهاتف — بحث ومعاينة وطباعة ومشاركة دون إنترنت</p>
+    </div>
+    <img id="brandLogo" alt="شعار التطبيق" />
+  </header>
+
+  <main>
+    <!-- قسم استيراد الحزمة -->
+    <section class="card">
+      <div class="row">
+        <input type="file" id="bundleInput" accept=".zip,application/zip" hidden />
+        <button id="importBtn" class="primary">استيراد حزمة (.zip)</button>
+        <button id="clearBtn">مسح البيانات المحلية</button>
+      </div>
+      <div id="bundleStats" class="stats">لم يتم استيراد حزمة بعد.</div>
+    </section>
+
+    <!-- قسم البحث -->
+    <section class="card">
+      <div class="row">
+        <input type="text" id="searchInput" placeholder="اكتب الاسم التجاري للبحث..." autocomplete="off" />
+        <button id="searchBtn" class="primary">بحث</button>
+      </div>
+      <div id="resultsCount" class="muted" style="margin-top:8px;">اكتب اسمًا تجاريًا ثم اضغط بحث.</div>
+      <div id="resultsList" class="results-list"></div>
+    </section>
+
+    <!-- قسم المعاينة والإجراءات -->
+    <section class="card">
+      <div class="row" style="justify-content: space-between;">
+        <strong id="previewTitle" style="color: var(--green-dark);">معاينة التصريح</strong>
+        <div class="row">
+          <button id="printBtn" disabled>طباعة الصفحة</button>
+          <button id="shareBtn" disabled>مشاركة الصفحة</button>
+        </div>
+      </div>
+
+      <div id="previewBox" class="preview-box">
+        <div id="previewPlaceholder" class="muted">اختر نتيجة من القائمة لمعاينتها.</div>
+        <div id="previewControls" class="preview-controls" style="display:none;">
+          <button id="zoomOutBtn">تصغير (-)</button>
+          <span id="zoomLabel" class="muted">100%</span>
+          <button id="zoomInBtn">تكبير (+)</button>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="pageCanvas" style="display:none;"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="statusBar" class="status-bar">جاهز. استورد ملف الحزمة (.zip) للبدء.</div>
+
+  <!-- مكتبات خفيفة لفك ZIP وعرض PDF محليًا -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
+{
+  "name": "باحث التصاريح الزراعية",
+  "short_name": "باحث التصاريح",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f5f8f5",
+  "theme_color": "#347447",
+  "icons": [
+    {
+      "src": "logo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "logo.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
