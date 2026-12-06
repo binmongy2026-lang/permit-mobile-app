@@ -31,6 +31,7 @@ const el = {
   previewTitle: document.getElementById("previewTitle"),
   previewPlaceholder: document.getElementById("previewPlaceholder"),
   previewControls: document.getElementById("previewControls"),
+  pageNavControls: document.getElementById("pageNavControls"),
   prevPageBtn: document.getElementById("prevPageBtn"),
   nextPageBtn: document.getElementById("nextPageBtn"),
   pageNavLabel: document.getElementById("pageNavLabel"),
@@ -427,6 +428,7 @@ async function renderSpecificPdfPage(pdfFile, pdfName, pageIndex, resetScale = f
   updatePageNavUi();
 
   el.previewPlaceholder.style.display = "none";
+  el.pageNavControls.style.display = "flex";
   el.previewControls.style.display = "flex";
   el.pageCanvas.style.display = "inline-block";
   el.printBtn.disabled = false;
@@ -535,6 +537,7 @@ el.clearBtn.addEventListener("click", async () => {
   updatePageNavUi();
   el.resultsList.innerHTML = "";
   el.pageCanvas.style.display = "none";
+  el.pageNavControls.style.display = "flex";
   el.previewControls.style.display = "flex";
   el.previewPlaceholder.style.display = "block";
   el.printBtn.disabled = true;

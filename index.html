@@ -275,11 +275,12 @@
 
       <div id="previewBox" class="preview-box">
         <div id="previewPlaceholder" class="muted">اختر نتيجة من القائمة لمعاينتها.</div>
-        <div id="previewControls" class="preview-controls" style="display:flex;">
+        <div id="pageNavControls" class="preview-controls" style="display:flex; width:100%; min-height:48px; padding:6px 0;">
           <button id="prevPageBtn" type="button" disabled aria-label="الصفحة السابقة">❮ السابقة</button>
           <span id="pageNavLabel" class="muted">صفحة - من -</span>
           <button id="nextPageBtn" type="button" disabled aria-label="الصفحة التالية">التالية ❯</button>
-          <span class="muted" aria-hidden="true">|</span>
+        </div>
+        <div id="previewControls" class="preview-controls" style="display:flex;">
           <button id="zoomOutBtn" type="button">تصغير (-)</button>
           <span id="zoomLabel" class="muted">100%</span>
           <button id="zoomInBtn" type="button">تكبير (+)</button>
@@ -296,6 +297,6 @@
   <!-- مكتبات خفيفة لفك ZIP وعرض PDF محليًا -->
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

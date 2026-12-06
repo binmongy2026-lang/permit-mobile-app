@@ -1,8 +1,8 @@
-const CACHE_NAME = "permits-pwa-v4";
+const CACHE_NAME = "permits-pwa-v5";
 const CORE_ASSETS = [
   "./",
   "./index.html",
-  "./app.js?v=4",
+  "./app.js?v=5",
   "./manifest.webmanifest",
   "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
   "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js",
