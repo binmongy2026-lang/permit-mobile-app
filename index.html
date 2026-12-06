@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#347447" />
+  <title>باحث التصاريح الزراعية — نسخة الهاتف</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <style>
+    :root {
+      --bg: #f5f8f5;
+      --white: #ffffff;
+      --green: #5c9b69;
+      --green-dark: #347447;
+      --green-pale: #eaf3eb;
+      --green-hover: #dcebdd;
+      --text: #26372b;
+      --muted: #718174;
+      --border: #dce8dd;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: Tahoma, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    header {
+      background: var(--white);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 1.2rem;
+      color: var(--green-dark);
+      font-weight: bold;
+    }
+
+    .brand-sub {
+      margin: 2px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    #brandLogo {
+      max-height: 54px;
+      max-width: 140px;
+      object-fit: contain;
+      display: none;
+    }
+
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--white);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    button {
+      background: var(--green-pale);
+      color: var(--green-dark);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-family: inherit;
+      font-size: 0.95rem;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--green-hover);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--green-dark);
+      color: var(--white);
+      border-color: var(--green-dark);
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--green);
+    }
+
+    input[type="text"] {
+      flex: 1;
+      min-width: 210px;
+      padding: 10px 12px;
+      font-family: inherit;
+      font-size: 1.05rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      background: var(--white);
+    }
+
+    .stats {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+
+    .results-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+      max-height: 340px;
+      overflow-y: auto;
+    }
+
+    .result-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #fcfefd;
+      cursor: pointer;
+      text-align: right;
+    }
+
+    .result-item:hover,
+    .result-item.active {
+      background: var(--green-pale);
+      border-color: var(--green);
+    }
+
+    .result-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: bold;
+      color: var(--green-dark);
+      margin-bottom: 4px;
+      font-size: 0.95rem;
+    }
+
+    .result-snippet {
+      font-size: 0.88rem;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .preview-box {
+      margin-top: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fafafa;
+      min-height: 240px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .preview-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .canvas-wrap {
+      width: 100%;
+      overflow: auto;
+      text-align: center;
+      max-height: 520px;
+    }
+
+    canvas {
+      max-width: 100%;
+      height: auto;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+      background: #fff;
+    }
+
+    .status-bar {
+      background: var(--green-pale);
+      color: var(--green-dark);
+      padding: 10px 14px;
+      font-size: 0.9rem;
+      border-top: 1px solid var(--border);
+      position: sticky;
+      bottom: 0;
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 class="brand-title">باحث التصاريح الزراعية</h1>
+      <p class="brand-sub">نسخة الهاتف — بحث ومعاينة وطباعة ومشاركة دون إنترنت</p>
+    </div>
+    <img id="brandLogo" alt="شعار التطبيق" />
+  </header>
+
+  <main>
+    <!-- قسم استيراد الحزمة -->
+    <section class="card">
+      <div class="row">
+        <input type="file" id="bundleInput" accept=".zip,application/zip" hidden />
+        <button id="importBtn" class="primary">استيراد حزمة (.zip)</button>
+        <button id="clearBtn">مسح البيانات المحلية</button>
+      </div>
+      <div id="bundleStats" class="stats">لم يتم استيراد حزمة بعد.</div>
+    </section>
+
+    <!-- قسم البحث -->
+    <section class="card">
+      <div class="row">
+        <select id="categoryFilter" aria-label="نوع التصاريح">
+          <option value="pesticides">المبيدات</option>
+          <option value="fertilizers">الأسمدة</option>
+          <option value="other">ملفات أخرى</option>
+        </select>
+        <select id="pdfFilterSelect" aria-label="اختيار ملف التصاريح">
+          <option value="__CATEGORY__">كل ملفات القسم المحدد</option>
+        </select>
+        <input type="text" id="searchInput" placeholder="اكتب الاسم التجاري للبحث..." autocomplete="off" />
+        <button id="searchBtn" class="primary">بحث</button>
+      </div>
+      <div id="resultsCount" class="muted" style="margin-top:8px;">اكتب اسمًا تجاريًا ثم اضغط بحث.</div>
+      <div id="resultsList" class="results-list"></div>
+    </section>
+
+    <!-- قسم المعاينة والإجراءات -->
+    <section class="card">
+      <div class="row" style="justify-content: space-between;">
+        <strong id="previewTitle" style="color: var(--green-dark);">معاينة التصريح</strong>
+        <div class="row">
+          <button id="printBtn" disabled>طباعة الصفحة</button>
+          <button id="shareBtn" disabled>مشاركة الصفحة</button>
+        </div>
+      </div>
+
+      <div id="previewBox" class="preview-box">
+        <div id="previewPlaceholder" class="muted">اختر نتيجة من القائمة لمعاينتها.</div>
+        <div id="previewControls" class="preview-controls" style="display:flex;">
+          <button id="prevPageBtn" type="button" disabled aria-label="الصفحة السابقة">❮ السابقة</button>
+          <span id="pageNavLabel" class="muted">صفحة - من -</span>
+          <button id="nextPageBtn" type="button" disabled aria-label="الصفحة التالية">التالية ❯</button>
+          <span class="muted" aria-hidden="true">|</span>
+          <button id="zoomOutBtn" type="button">تصغير (-)</button>
+          <span id="zoomLabel" class="muted">100%</span>
+          <button id="zoomInBtn" type="button">تكبير (+)</button>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="pageCanvas" style="display:none;"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="statusBar" class="status-bar">جاهز. استورد ملف الحزمة (.zip) للبدء.</div>
+
+  <!-- مكتبات خفيفة لفك ZIP وعرض PDF محليًا -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="app.js?v=4"></script>
+</body>
+</html>
